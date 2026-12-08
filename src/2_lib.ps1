@@ -6475,6 +6475,13 @@ function Install-PawnIO {
 
 # Désinstallation des composants de mesure (au choix de la personne : rien n'est obligatoire).
 # L'interface arrête les mesures avant (processus des capteurs et compteur de FPS), sinon les fichiers seraient verrouillés.
+# Vrai si un des chemins est un paquet winget installé « pour l'utilisateur » (dossier WinGet du profil)
+function Test-WingetUserScope([string[]]$Paths) {
+    if (-not $env:LOCALAPPDATA) { return $false }
+    $root = (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\').ToLowerInvariant()
+    foreach ($p in @($Paths)) { if ($p -and $p.ToLowerInvariant().StartsWith($root)) { return $true } }
+    return $false
+}
 function Uninstall-WingetTool([string]$Id) {
     $wg = Get-Winget
     if (-not $wg) { return $false }
@@ -6501,7 +6508,16 @@ function Uninstall-PresentMon {
     $ok = Uninstall-WingetTool 'Intel.PresentMon.Console'
     $d = Join-Path (Get-ToolsDir) 'presentmon'
     if (Test-Path -LiteralPath $d) { $null = Remove-PathContent $d; try { [IO.Directory]::Delete($d, $false) } catch {} }
-    if ((Test-Path -LiteralPath (Join-Path $d 'PresentMon.exe')) -or (Find-PresentMonInstalled)) {
+    $left = @(Find-PresentMonInstalled -All)
+    if (-not $ok -and (Test-WingetUserScope $left)) {
+        # winget refuse de retirer un paquet installé « pour l'utilisateur » quand AEROX tourne en administrateur :
+        # réessayer d'ici échouerait toujours, Paramètres le désinstalle sans droits admin.
+        Add-TaskError -Title "Le compteur de FPS n'a pas pu être entièrement désinstallé" -Cause "Il a été installé seulement pour ton compte, et l'outil de Microsoft (winget) refuse de le retirer quand AEROX PC Care tourne en administrateur." `
+            -Effect "Il reste installé pour l'instant." -FixLabel "Ouvrir les applications installées" -FixAction "Open-WinUri 'ms-settings:appsfeatures'" `
+            -Steps @("Dans la liste, cherche « PresentMon Console ».", "Clique sur les « ... » à droite, puis sur « Désinstaller ».")
+        return
+    }
+    if ((Test-Path -LiteralPath (Join-Path $d 'PresentMon.exe')) -or $left.Count) {
         Add-TaskError -Title "Le compteur de FPS n'a pas pu être entièrement désinstallé" -Cause $(if ($ok) { "Un de ses fichiers est encore utilisé." } else { "L'outil de Microsoft (winget) n'a pas réussi à le désinstaller." }) `
             -Effect "Il reste installé pour l'instant." -FixLabel "Réessayer" -FixAction 'Uninstall-PresentMon' -Steps @("Ferme AEROX PC Care (y compris l'icône près de l'horloge), relance-le, puis réessaie.")
         return

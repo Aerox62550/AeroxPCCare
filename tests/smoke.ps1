@@ -1474,6 +1474,10 @@ function Invoke-Smoke {
         $row = New-ToolRow 'Test' 'Test' $true 'Installé' 'inst-lhm' 'uninst-lhm'
         if (-not @($row.Children | Where-Object { $_ -is [System.Windows.Controls.Button] -and "$($_.Content)" -eq 'Désinstaller' }).Count) { throw "bouton « Désinstaller » absent" }
         Uninstall-PawnIO
+        # Compteur de FPS installé pour l'utilisateur : winget refuse en admin, on envoie vers Paramètres (issue #29)
+        if (-not (Test-WingetUserScope @("$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Intel.PresentMon.Console_x\PresentMon.exe"))) { throw "paquet winget du profil pas reconnu" }
+        if (Test-WingetUserScope @("$env:ProgramFiles\WinGet\Packages\Intel.PresentMon.Console_x\PresentMon.exe", $null)) { throw "paquet winget pour tout le PC pris pour un paquet du profil" }
+        if (Test-WingetUserScope @()) { throw "liste vide prise pour un paquet du profil" }
     }
     Smoke 'Stabilité : seuls les plantages après la réparation comptent' {
         $save = $AppInfo.StabilityFixAt
