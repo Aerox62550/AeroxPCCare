@@ -8660,6 +8660,49 @@ function Install-AppUpdate {
             -FixLabel "Réessayer" -FixAction 'Install-AppUpdate' -Steps @("Vérifie ta connexion Internet.", "Si ton antivirus a bloqué le téléchargement, autorise-le puis réessaie.", "Sinon, télécharge AeroxPCCare_Setup.exe à la main sur la page GitHub du logiciel.")
     }
 }
+# ---------------------------------------------------------------- Bêta de la version 4 (proposée par un bandeau sur l'accueil)
+# Bêta publiée sur la page GitHub du logiciel : préversion « v4.x.y-beta.N » avec son installateur (…Beta_Setup.exe) et son
+# empreinte SHA-256. Elle s'installe À CÔTÉ de la 3.x (Program Files\AeroxPCCare4-test), qui reste en place.
+function Get-BetaV4Dir { return (Join-Path $env:ProgramFiles 'AeroxPCCare4-test') }
+function Test-BetaV4Installed { return (Test-Path -LiteralPath (Join-Path (Get-BetaV4Dir) 'Aerox.exe')) }
+# Règle pure (testée) : la bêta à proposer parmi les versions publiées, ou $null
+function Select-BetaV4Release($Releases, [string]$Repo) {
+    $r = @($Releases | Where-Object { $_ -and -not $_.draft -and $_.prerelease -and "$($_.tag_name)" -match '^[vV]?4\.\d+\.\d+-beta\.\d+$' }) |
+        Sort-Object { [version](("$($_.tag_name)" -replace '^[vV]', '') -replace '-beta\.', '.') } -Descending | Select-Object -First 1
+    if (-not $r) { return $null }
+    $pre = '^https://github\.com/' + [regex]::Escape($Repo) + '/releases/download/'
+    $a = @($r.assets | Where-Object { "$($_.name)" -match '(?i)beta.*setup.*\.exe$' -and "$($_.digest)" -match '^sha256:[0-9a-fA-F]{64}$' -and "$($_.browser_download_url)" -match $pre }) | Select-Object -First 1
+    if (-not $a) { return $null }
+    return @{ Version = ("$($r.tag_name)" -replace '^[vV]', ''); Setup = [string]$a.browser_download_url; Digest = [string]$a.digest; Url = [string]$r.html_url }
+}
+function Find-BetaV4 {
+    try {
+        if (-not $AppInfo.Repo -or $AppInfo.Portable) { return }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $all = Invoke-RestMethod -Uri ("https://api.github.com/repos/{0}/releases?per_page=15" -f $AppInfo.Repo) -Headers @{ 'User-Agent' = 'AeroxPCCare' } -TimeoutSec 10 -ErrorAction Stop
+        $sync.BetaInfo = Select-BetaV4Release $all $AppInfo.Repo
+    } catch {}
+}
+# Télécharge l'installateur de la bêta (empreinte vérifiée) ; l'interface le lance ensuite (installation normale, à côté)
+function Install-BetaV4 {
+    $b = $sync.BetaInfo
+    $sync.BetaReady = $null
+    if (-not $b) { Add-TaskError -Title "Aucune bêta à installer" -Cause "La bêta n'est plus proposée sur la page du logiciel." -Effect "Rien n'a été modifié."; return }
+    Step ("Téléchargement d'AEROX PC Care {0} (bêta) depuis GitHub" -f $b.Version)
+    try {
+        $sha = if ("$($b.Digest)" -match '^sha256:([0-9a-fA-F]{64})$') { $Matches[1] } else { '' }
+        if (-not $sha) { throw "GitHub ne donne pas l'empreinte de sécurité de la bêta : elle ne peut pas être vérifiée, donc pas installée automatiquement." }
+        $dest = Join-Path (Get-SecureDir 'maj') ("AeroxPCCare4_Beta_Setup_{0}.exe" -f $b.Version)
+        [AeroxUpdate]::Download($b.Setup, $dest, $sha)
+        Log "   ✔ Installateur de la bêta téléchargé et vérifié (empreinte SHA-256 identique à celle publiée)."
+        Log "   → L'installation de la bêta s'ouvre : suis ses étapes. Ta version actuelle reste installée à côté."
+        $sync.BetaReady = @{ Path = $dest; Sha = $sha }
+    } catch {
+        $m = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        Add-TaskError -Title "La bêta n'a pas pu être téléchargée" -Cause $m -Effect "Rien n'a été modifié : tu gardes ta version actuelle." `
+            -FixLabel "Réessayer" -FixAction 'Install-BetaV4' -Steps @("Vérifie ta connexion Internet.", "Si ton antivirus a bloqué le téléchargement, autorise-le puis réessaie.")
+    }
+}
 # =====================================================================
 #  SÉCURITÉ : analyse anti-intrusion approfondie (lecture seule) et correctifs choisis
 # =====================================================================

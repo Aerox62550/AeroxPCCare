@@ -4,6 +4,8 @@ Idées et demandes validées par Sam, à faire dans la prochaine mise à jour.
 
 ## Prêt pour la prochaine version (canal test)
 
+- **Bandeau « bêta de la version 4 » sur l'accueil** (demandé par Sam le 11/12) : à chaque ouverture, si une bêta `v4.x.y-beta.N` est publiée en préversion sur la page GitHub avec son installateur `…Beta_Setup.exe` et son empreinte SHA-256 (`Select-BetaV4Release`, `Find-BetaV4`), et qu'elle n'est pas déjà installée. « Installer la bêta » la télécharge, vérifie l'empreinte (`Install-BetaV4`) puis ouvre son installation normale (`Complete-BetaV4`) : elle s'installe à côté (Program Files\AeroxPCCare4-test), la 3.x reste en place. « Plus tard » la masque jusqu'à la prochaine ouverture, « Ne plus proposer » pour de bon (`BetaV4Never`). Texte : aide à corriger les derniers bugs avant la sortie officielle, « qui sera signée numériquement ». Les canaux stable et test de la 3.x ignorent ces préversions (numéro non numérique) : aucune bascule forcée. Test de fumée ajouté.
+
 - **Désinstaller le compteur de FPS : plus de « Réessayer » sans fin** (issue #29, correction automatique) : quand PresentMon a été installé par winget seulement pour le compte de la personne, winget refuse de le retirer depuis AEROX (qui tourne en administrateur). AEROX le reconnaît maintenant (`Test-WingetUserScope`) et propose « Ouvrir les applications installées » avec les étapes (« PresentMon Console » > Désinstaller), au lieu de « relance puis réessaie » qui échouait toujours. Test de fumée ajouté. (Le même rapport signale l'échec de désinstallation de PawnIO, sans détail dans le journal : pas touché.)
 
 ## Publié en 3.6.1 : sécurité renforcée (avis extérieur), recherche corrigée (Sam le 25/11)

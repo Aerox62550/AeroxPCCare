@@ -471,7 +471,7 @@ $script:Settings = @{
     AutoUpdate = $true; UpdSnoozeVer = ''; UpdSnoozes = 0
     NewPcHide = $false
     BlackBox = $true
-    InstallId = ''; Launches = 0; ReviewSent = $false; ReviewNever = $false; ReviewSnooze = ''; ReviewNote = 0; ReviewText = ''; ReviewPseudo = ''; LastSeenVersion = ''
+    BetaV4Never = $false; InstallId = ''; Launches = 0; ReviewSent = $false; ReviewNever = $false; ReviewSnooze = ''; ReviewNote = 0; ReviewText = ''; ReviewPseudo = ''; LastSeenVersion = ''
     Overlay = @{ Visible = $false; X = 30; Y = 30; Scale = 1.0; Opacity = 0.6; Metrics = @('fps', 'low', 'cpu', 'cputemp', 'gpu', 'gputemp'); AlertOn = $true; AlertCpu = 90; AlertGpu = 85 }
     Gaming = @{ Track = $true; Tray = $false; TrayTip = $false; Ignore = @() }
 }
@@ -507,7 +507,7 @@ function Load-Settings {
     try {
         $h = Read-SettingsFile
         if ($h) {
-            foreach ($k in 'LogOpen', 'IgnoredApps', 'IgnoredIssues', 'StartupKept', 'StartupOff', 'SpeedHistory', 'BetaChannel', 'StatsOff', 'PostOptimize', 'InstallId', 'Launches', 'ReviewSent', 'ReviewNever', 'ReviewSnooze', 'ReviewNote', 'ReviewText', 'ReviewPseudo', 'LastSeenVersion', 'AutoUpdate', 'UpdSnoozeVer', 'UpdSnoozes', 'NewPcHide', 'BlackBox') { if ($h.ContainsKey($k)) { $script:Settings[$k] = $h[$k] } }
+            foreach ($k in 'LogOpen', 'IgnoredApps', 'IgnoredIssues', 'StartupKept', 'StartupOff', 'SpeedHistory', 'BetaChannel', 'StatsOff', 'PostOptimize', 'InstallId', 'Launches', 'ReviewSent', 'ReviewNever', 'ReviewSnooze', 'ReviewNote', 'ReviewText', 'ReviewPseudo', 'LastSeenVersion', 'AutoUpdate', 'UpdSnoozeVer', 'UpdSnoozes', 'NewPcHide', 'BlackBox', 'BetaV4Never') { if ($h.ContainsKey($k)) { $script:Settings[$k] = $h[$k] } }
             if ($h.Overlay -is [hashtable]) { foreach ($k in @($h.Overlay.Keys)) { $script:Settings.Overlay[$k] = $h.Overlay[$k] } }
             if ($h.Gaming -is [hashtable]) { foreach ($k in @($h.Gaming.Keys)) { $script:Settings.Gaming[$k] = $h.Gaming[$k] } }
             if ($h.StabilityFixAt -is [hashtable]) { $script:Settings.StabilityFixAt = $h.StabilityFixAt }
@@ -1231,6 +1231,19 @@ function Build-HomePage {
         Add-Child $t (New-Text $(if ($sync.UpdateInfo.Setup) { "Un clic : le logiciel télécharge la nouvelle version, l'installe et se relance tout seul. Tes réglages sont gardés." } else { "Télécharge-la, dézippe-la et remplace l'ancien dossier" + $(if ($Portable) { " sur la clé (garde le dossier « donnees » : il contient tes réglages)." } else { '.' }) }) $Typo.Body $Pal.Muted)
         Add-Child $g $t; $u.Child = $g; Add-Child $sp $u
     }
+    # Bêta de la version 4 : proposée à chaque ouverture (« Plus tard » jusqu'à la prochaine, ou « Ne plus proposer »)
+    if ($sync.BetaInfo -and -not $script:BetaLater -and -not $script:Settings.BetaV4Never -and -not (Test-BetaV4Installed)) {
+        $bv = New-CardBorder $Pal.AccentSoft; $bd = New-Object System.Windows.Controls.DockPanel
+        $bb = New-Object System.Windows.Controls.StackPanel; $bb.Orientation = 'Horizontal'; [System.Windows.Controls.DockPanel]::SetDock($bb, 'Right'); $bb.VerticalAlignment = 'Center'
+        $b1 = New-Button 'Plus tard' 'TextBtn' @{ Kind = 'ui'; Def = @{ UI = 'beta-later' } } $false; $b1.Margin = Th 0 0 4 0; Add-Child $bb $b1
+        $b2 = New-Button 'Ne plus proposer' 'TextBtn' @{ Kind = 'ui'; Def = @{ UI = 'beta-never' } } $false; $b2.Margin = Th 0 0 8 0; Add-Child $bb $b2
+        Add-Child $bb (New-Button 'Installer la bêta' 'PrimaryBtn' @{ Kind = 'ui'; Def = @{ UI = 'beta-install' } } $false)
+        Add-Child $bd $bb
+        $bt = New-Object System.Windows.Controls.StackPanel; $bt.VerticalAlignment = 'Center'
+        Add-Child $bt (New-Text "La version 4 d'AEROX PC Care arrive, en bêta" $Typo.Title $Pal.White 'SemiBold')
+        Add-Child $bt (New-Text "Plus rapide, nouveau design, benchmark et tests de stabilité. En l'essayant, tu aides à trouver et corriger les derniers bugs avant sa sortie officielle, qui sera signée numériquement. Elle s'installe à côté de ta version actuelle, qui reste en place." $Typo.Body $Pal.Muted)
+        Add-Child $bd $bt; $bv.Child = $bd; Add-Child $sp $bv
+    }
     if (Test-ReviewInvite) {
         $rv = New-CardBorder $Pal.AccentSoft; $rd = New-Object System.Windows.Controls.DockPanel
         $rb = New-Object System.Windows.Controls.StackPanel; $rb.Orientation = 'Horizontal'; [System.Windows.Controls.DockPanel]::SetDock($rb, 'Right'); $rb.VerticalAlignment = 'Center'
@@ -1797,6 +1810,7 @@ function Complete-Job {
     elseif ($job.OnDone -eq 'driverdialog' -and $sync.DriverScan) { Show-DriverDialog $script:DrvIssue; $script:DrvIssue = $null }
     elseif ($job.OnDone -eq 'uninstalldialog' -and $sync.InstalledApps) { Show-UninstallDialog $script:UniIssue; $script:UniIssue = $null }
     elseif ($job.OnDone -eq 'selfupdate' -and $sync.UpdateReady) { $script:Wiz = $null; Complete-SelfUpdate; return }
+    elseif ($job.OnDone -eq 'betav4' -and $sync.BetaReady) { Complete-BetaV4 }
     } catch {
         # Une fenêtre qui plante ne doit pas bloquer l'optimisation complète : on passe à l'étape suivante
         Write-Bug -Context "Fenêtre après « $($job.Label) »" -ErrorRecord $_
@@ -1963,6 +1977,9 @@ function Invoke-UiCommand($T) {
                             Refresh-Page
                         }
                     }
+                    'beta-later' { $script:BetaLater = $true; Refresh-Page }
+                    'beta-never' { $script:Settings.BetaV4Never = $true; Save-Settings; Write-UiLog "La bêta de la version 4 ne te sera plus proposée. Tu recevras la version 4 officielle comme une mise à jour normale."; Refresh-Page }
+                    'beta-install' { [void](Start-AeroxTask 'Install-BetaV4' "Installation de la bêta d'AEROX PC Care 4" 'betav4') }
                     'review-later' { $script:Settings.ReviewSnooze = (Get-Date).AddDays(14).ToString('s'); Save-Settings; Refresh-Page }
                     'review-never' { $script:Settings.ReviewNever = $true; Save-Settings; Refresh-Page }
                     'remotehelp' { Show-RemoteHelpDialog }
@@ -2240,6 +2257,21 @@ function Show-UpdateDialog([switch]$Manual) {
     if (-not $u.Setup) { [void](Open-Url $u.Url); return }
     if ($script:Job) { $script:UpdPromptAt = (Get-Date).AddMinutes(1); return }
     [void](Start-AeroxTask 'Install-AppUpdate' "Mise à jour d'AEROX PC Care" 'selfupdate')
+}
+# Lance l'installateur de la bêta téléchargé (installation normale avec ses étapes, à côté de la 3.x)
+function Complete-BetaV4 {
+    $ready = $sync.BetaReady; $sync.BetaReady = $null
+    try {
+        if (-not ($ready -is [hashtable]) -or "$($ready.Sha)" -notmatch '^[0-9a-fA-F]{64}$') { throw "La bêta n'a pas d'empreinte de sécurité : installation annulée." }
+        $h = (Get-FileHash -LiteralPath $ready.Path -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($h -ne $ready.Sha.ToUpper()) { throw "Le fichier de la bêta a été modifié depuis son téléchargement : installation annulée par sécurité." }
+        Start-Process -FilePath $ready.Path
+        Write-UiLog "L'installation de la bêta s'est ouverte. Merci de l'essayer ! Un souci ? Bouton « Signaler un bug » dans la bêta."
+        $script:BetaLater = $true; Refresh-Page
+    } catch {
+        Write-Bug -Context 'Installation de la bêta' -ErrorRecord $_
+        [System.Windows.MessageBox]::Show("L'installation de la bêta n'a pas pu démarrer :`n`n$($_.Exception.Message)`n`nTa version actuelle n'est pas touchée.", $AppName, 'OK', 'Warning') | Out-Null
+    }
 }
 function Complete-SelfUpdate {
     $ready = $sync.UpdateReady; $sync.UpdateReady = $null
@@ -6963,6 +6995,7 @@ $timer.Add_Tick({
             if ($script:Cur -eq 'home') { Refresh-Page }
             if (-not $script:ManualUpdateCheck) { $script:UpdPromptAt = (Get-Date).AddSeconds(3) }
         }
+        if ($sync.BetaInfo -and -not $script:BetaShown) { $script:BetaShown = $true; if ($script:Cur -eq 'home') { Refresh-Page } }
         if ($script:UpdPromptAt -and (Get-Date) -ge $script:UpdPromptAt) { Request-UpdatePrompt }
         if ($GitHubRepo -and $script:LastUpdCheck -and ((Get-Date) - $script:LastUpdCheck).TotalHours -ge 6) { $script:LastUpdCheck = Get-Date; Start-Background 'Find-AppUpdate' }
         if ($script:ManualUpdateCheck -and $sync.UpdateDone) {
@@ -7031,7 +7064,7 @@ try {
 Update-HomeStats
 $NavHome.IsChecked = $true
 $timer.Start()
-if ($GitHubRepo) { $script:LastUpdCheck = Get-Date; Start-Background 'Find-AppUpdate; Find-BugRelay; Find-DiscordLink; Send-Stats' }
+if ($GitHubRepo) { $script:LastUpdCheck = Get-Date; Start-Background 'Find-AppUpdate; Find-BetaV4; Find-BugRelay; Find-DiscordLink; Send-Stats' }
 # Lancement avec Windows : une ancienne tâche qui vise un programme remplaçable par d'autres comptes est retirée (voir Repair-AutoStartTask)
 Start-Background 'Repair-AutoStartTask | Out-Null'
 Set-SplashStep 95 'Ouverture…'

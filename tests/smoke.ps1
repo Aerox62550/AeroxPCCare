@@ -1479,6 +1479,38 @@ function Invoke-Smoke {
         if (Test-WingetUserScope @("$env:ProgramFiles\WinGet\Packages\Intel.PresentMon.Console_x\PresentMon.exe", $null)) { throw "paquet winget pour tout le PC pris pour un paquet du profil" }
         if (Test-WingetUserScope @()) { throw "liste vide prise pour un paquet du profil" }
     }
+    Smoke 'Bêta de la version 4 : choix de la préversion et bandeau sur l''accueil' {
+        $repo = 'Aerox62550/AeroxPCCare'; $dl = "https://github.com/$repo/releases/download"
+        $sha = 'sha256:' + ('a' * 64)
+        $rel = @(
+            [pscustomobject]@{ draft = $false; prerelease = $false; tag_name = 'v3.6.1'; html_url = 'h0'; assets = @([pscustomobject]@{ name = 'AeroxPCCare_Setup.exe'; digest = $sha; browser_download_url = "$dl/v3.6.1/AeroxPCCare_Setup.exe" }) },
+            [pscustomobject]@{ draft = $false; prerelease = $true; tag_name = 'v4.0.0-beta.1'; html_url = 'h1'; assets = @([pscustomobject]@{ name = 'AeroxPCCare4_Beta_Setup.exe'; digest = $sha; browser_download_url = "$dl/v4.0.0-beta.1/AeroxPCCare4_Beta_Setup.exe" }) },
+            [pscustomobject]@{ draft = $false; prerelease = $true; tag_name = 'v4.0.0-beta.10'; html_url = 'h10'; assets = @([pscustomobject]@{ name = 'AeroxPCCare4_Beta_Setup.exe'; digest = $sha; browser_download_url = "$dl/v4.0.0-beta.10/AeroxPCCare4_Beta_Setup.exe" }) },
+            [pscustomobject]@{ draft = $true; prerelease = $true; tag_name = 'v4.0.0-beta.11'; html_url = 'h11'; assets = @([pscustomobject]@{ name = 'AeroxPCCare4_Beta_Setup.exe'; digest = $sha; browser_download_url = "$dl/v4.0.0-beta.11/AeroxPCCare4_Beta_Setup.exe" }) })
+        $b = Select-BetaV4Release $rel $repo
+        if (-not $b -or $b.Version -ne '4.0.0-beta.10' -or $b.Url -ne 'h10') { throw "mauvaise bêta choisie ($($b.Version))" }
+        # Sans empreinte, sur un autre site ou sans installateur bêta : rien n'est proposé
+        $sans = @([pscustomobject]@{ draft = $false; prerelease = $true; tag_name = 'v4.0.0-beta.2'; html_url = 'x'; assets = @([pscustomobject]@{ name = 'AeroxPCCare4_Beta_Setup.exe'; digest = ''; browser_download_url = "$dl/v4.0.0-beta.2/AeroxPCCare4_Beta_Setup.exe" }) })
+        if (Select-BetaV4Release $sans $repo) { throw "bêta sans empreinte proposée" }
+        $ailleurs = @([pscustomobject]@{ draft = $false; prerelease = $true; tag_name = 'v4.0.0-beta.2'; html_url = 'x'; assets = @([pscustomobject]@{ name = 'AeroxPCCare4_Beta_Setup.exe'; digest = $sha; browser_download_url = 'https://exemple.com/AeroxPCCare4_Beta_Setup.exe' }) })
+        if (Select-BetaV4Release $ailleurs $repo) { throw "bêta hébergée ailleurs proposée" }
+        if (Select-BetaV4Release @($rel[0]) $repo) { throw "version 3.x prise pour une bêta" }
+        # Bandeau : affiché avec ses 3 boutons, masqué par « Plus tard » ou « Ne plus proposer »
+        $save = $sync.BetaInfo; $saveNever = $script:Settings.BetaV4Never
+        try {
+            $sync.BetaInfo = $b; $script:BetaLater = $false; $script:Settings.BetaV4Never = $false
+            $txt = { param($el) $o = New-Object System.Collections.ArrayList; $q = New-Object System.Collections.Queue; $q.Enqueue($el)
+                while ($q.Count) { $e = $q.Dequeue(); if ($e -is [System.Windows.Controls.TextBlock]) { [void]$o.Add($e.Text) } elseif ($e -is [System.Windows.Controls.Button]) { [void]$o.Add("$($e.Content)") }
+                    foreach ($c in [System.Windows.LogicalTreeHelper]::GetChildren($e)) { if ($c -is [System.Windows.DependencyObject]) { $q.Enqueue($c) } } }
+                return ($o -join ' | ') }
+            $p = & $txt (Build-HomePage)
+            if (-not (Test-BetaV4Installed)) {
+                foreach ($m in "La version 4 d'AEROX PC Care arrive, en bêta", 'Installer la bêta', 'Plus tard', 'Ne plus proposer', 'signée numériquement') { if ($p -notmatch [regex]::Escape($m)) { throw "bandeau : « $m » absent" } }
+            }
+            $script:BetaLater = $true; if ((& $txt (Build-HomePage)) -match 'Installer la bêta') { throw "« Plus tard » ne masque pas le bandeau" }
+            $script:BetaLater = $false; $script:Settings.BetaV4Never = $true; if ((& $txt (Build-HomePage)) -match 'Installer la bêta') { throw "« Ne plus proposer » ne masque pas le bandeau" }
+        } finally { $sync.BetaInfo = $save; $script:Settings.BetaV4Never = $saveNever; $script:BetaLater = $false }
+    }
     Smoke 'Stabilité : seuls les plantages après la réparation comptent' {
         $save = $AppInfo.StabilityFixAt
         try {
