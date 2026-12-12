@@ -6273,10 +6273,16 @@ function Get-FreeSpacePlan {
             }
         }
     } catch {}
-    $ot = [double](($old | ForEach-Object { $_.Size } | Measure-Object -Sum).Sum)
-    if ($old.Count -and $ot -ge 20MB) {
-        $names = (@($old | Sort-Object { - $_.Size } | Select-Object -First 3 | ForEach-Object { [IO.Path]::GetFileName($_.Path) }) -join ', ') + $(if ($old.Count -gt 3) { " et $($old.Count - 3) autre(s)" } else { '' })
-        [void]$items.Add((New-FreeItem 'oldinst' 'oldinst' 'files' ("{0} vieux installateur(s) et archive(s) dans Téléchargements" -f $old.Count) ("Fichiers d'installation de plus d'un mois, déjà utilisés : {0}. Ils vont à la corbeille (récupérables tant qu'elle n'est pas vidée)." -f $names) $ot $false @($old)))
+    # Installateurs (.exe, .msi) d'un côté ; archives et images disque de l'autre : une archive peut contenir des photos ou des
+    # documents, elle est seulement proposée « à examiner » avec ses noms, jamais cochée d'office
+    $inst = @($old | Where-Object { $_.Path -match '(?i)\.(exe|msi)$' }); $arch = @($old | Where-Object { $_.Path -notmatch '(?i)\.(exe|msi)$' })
+    $noms = { param($l) (@($l | Sort-Object { - $_.Size } | Select-Object -First 5 | ForEach-Object { [IO.Path]::GetFileName($_.Path) }) -join ', ') + $(if ($l.Count -gt 5) { " et $($l.Count - 5) autre(s)" } else { '' }) }
+    $ti = [double](($inst | ForEach-Object { $_.Size } | Measure-Object -Sum).Sum); $ta = [double](($arch | ForEach-Object { $_.Size } | Measure-Object -Sum).Sum)
+    if ($inst.Count -and $ti -ge 20MB) {
+        [void]$items.Add((New-FreeItem 'oldinst' 'oldinst' 'files' ("{0} vieux installateur(s) dans Téléchargements" -f $inst.Count) ("Programmes d'installation de plus d'un mois : {0}. Ils vont à la corbeille (récupérables tant que tu ne la vides pas)." -f (& $noms $inst)) $ti $false @($inst)))
+    }
+    if ($arch.Count -and $ta -ge 20MB) {
+        [void]$items.Add((New-FreeItem 'oldarch' 'oldinst' 'files' ("{0} vieille(s) archive(s) à examiner dans Téléchargements" -f $arch.Count) ("Fichiers compressés ou images disque de plus d'un mois : {0}. Ils peuvent contenir des photos ou des documents : regarde-les avant. Si tu coches, ils vont à la corbeille (récupérables tant que tu ne la vides pas)." -f (& $noms $arch)) $ta $false @($arch)))
     }
     # 4. Corbeille
     $rc = @($cl | Where-Object { $_.Id -eq 'recycle' })[0]

@@ -2090,6 +2090,7 @@ function Invoke-Smoke {
     $stRoot = 'C:\aerox\steamtest'; $stKey = "$((Get-SessionUser).Hkcu)\Software\Valve\Steam"
     $stOld = $null; try { $stOld = (Get-ItemProperty -LiteralPath $stKey -Name SteamPath -ErrorAction Stop).SteamPath } catch {}
     $oldInst = Join-Path (Get-SessionFolder 'Downloads') 'vieux-setup-test.exe'
+    $oldArch = Join-Path (Get-SessionFolder 'Downloads') 'vieilles-photos-test.zip'
     try {
         New-Item -ItemType Directory -Force -Path "$stRoot\steamapps\common\JeuTest" | Out-Null
         $lp = [DateTimeOffset]::new((Get-Date).AddDays(-180)).ToUnixTimeSeconds()
@@ -2097,6 +2098,7 @@ function Invoke-Smoke {
         [IO.File]::WriteAllText("$stRoot\steamapps\appmanifest_228980.acf", "`"AppState`"`n{`n`t`"appid`"`t`t`"228980`"`n`t`"name`"`t`t`"Steamworks Common Redistributables`"`n`t`"installdir`"`t`t`"Steamworks Shared`"`n`t`"SizeOnDisk`"`t`t`"2147483648`"`n}")
         New-Item -Path $stKey -Force | Out-Null; Set-ItemProperty -LiteralPath $stKey -Name SteamPath -Value ($stRoot -replace '\\', '/')
         $fs = [IO.File]::Create($oldInst); $fs.SetLength(30MB); $fs.Close(); (Get-Item -LiteralPath $oldInst).LastWriteTime = (Get-Date).AddDays(-60)
+        $fs = [IO.File]::Create($oldArch); $fs.SetLength(30MB); $fs.Close(); (Get-Item -LiteralPath $oldArch).LastWriteTime = (Get-Date).AddDays(-60)
         Smoke 'Libérer de la place : jeux Steam' {
             $g = @(Get-SteamGames)
             foreach ($x in $g) { Write-Host ("        {0} · {1} · dernière partie {2}" -f $x.Name, (Format-Size $x.Size), $x.LastUsed) }
@@ -2114,9 +2116,11 @@ function Invoke-Smoke {
             $oi = @($p.Items | Where-Object { $_.Id -eq 'oldinst' })[0]; if (-not $oi -or $oi.Check) { throw "vieux installateur absent, ou coché d'office" }
             $rc = @($p.Items | Where-Object { $_.Id -eq 'recycle' })[0]; if (-not $rc -or $rc.Check) { throw "corbeille absente, ou cochée d'office" }
             if (@($p.Items | Where-Object { $_.Group -in 'files', 'apps' -and $_.Check }).Count) { throw "un fichier perso, un jeu ou un logiciel est coché d'office" }
-            # Le gain des vieux installateurs ne compte que si la corbeille est vidée aussi
-            if ((Get-FreeGain @($oi)).Bytes -ne 0) { throw "vieux installateurs comptés sans vider la corbeille" }
-            if ((Get-FreeGain @($oi, $rc)).Bytes -lt 30MB) { throw "vieux installateurs pas comptés avec la corbeille" }
+            # Vieux installateurs et archives : mis à la corbeille APRÈS son vidage, donc jamais comptés dans le gain (toujours récupérables)
+            if ((Get-FreeGain @($oi)).Bytes -ne 0 -or (Get-FreeGain @($oi, $rc)).Bytes -ne (Get-FreeGain @($rc)).Bytes) { throw "vieux installateurs comptés comme de la place libérée" }
+            # Une archive n'est jamais mélangée aux installateurs : à part, « à examiner », pas cochée
+            $oa = @($p.Items | Where-Object { $_.Id -eq 'oldarch' })[0]; if (-not $oa -or $oa.Check -or $oa.T -notmatch 'examiner') { throw "vieille archive absente, cochée d'office ou pas « à examiner »" }
+            if (@($oi.Arg | Where-Object { $_.Path -match '(?i)\.zip$' }).Count) { throw "une archive est rangée avec les installateurs" }
         }
         Smoke 'Fenêtre : libérer de la place' { Show-FreeSpaceDialog }
         Smoke 'Libérer de la place : désinstallations et bilan' {
@@ -2130,6 +2134,7 @@ function Invoke-Smoke {
     } finally {
         Remove-Item -LiteralPath $stRoot -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $oldInst -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $oldArch -Force -ErrorAction SilentlyContinue
         if ($stOld) { Set-ItemProperty -LiteralPath $stKey -Name SteamPath -Value $stOld } else { Remove-ItemProperty -LiteralPath $stKey -Name SteamPath -ErrorAction SilentlyContinue }
     }
     Smoke 'Bilan avant/après' {

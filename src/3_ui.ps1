@@ -1794,7 +1794,7 @@ function Complete-Job {
     elseif ($job.OnDone -eq 'cleandialog' -and $sync.CleanList) { Show-CleanDialog $script:CleanIssue; $script:CleanIssue = $null }
     elseif ($job.OnDone -eq 'spacedialog' -and $sync.SpaceScan) { Show-SpaceDialog }
     elseif ($job.OnDone -eq 'freedialog' -and $sync.FreePlan) { Show-FreeSpaceDialog }
-    elseif ($job.OnDone -eq 'freedone') { Start-FreeUninstalls }
+    elseif ($job.OnDone -eq 'freedone') { Invoke-FreeRecycle; Start-FreeUninstalls }
     elseif ($job.OnDone -eq 'slowdialog' -and $sync.SlowReport) { Show-SlowDialog }
     elseif ($job.OnDone -eq 'newpcdialog' -and $sync.NewPc) { Show-NewPcDialog }
     elseif ($job.OnDone -eq 'backupdialog' -and $sync.BackupPlan) { Show-BackupDialog }
@@ -4208,7 +4208,7 @@ function Add-SpaceAdvice($Body, $Scan, $Big) {
         $tot = [double](($old | ForEach-Object { $_.Size } | Measure-Object -Sum).Sum)
         if ($tot -ge 50MB) {
             $names = (@($old | Select-Object -First 3 | ForEach-Object { [IO.Path]::GetFileName($_.Path) }) -join ', ') + $(if ($old.Count -gt 3) { " et $($old.Count - 3) autre(s)" } else { '' })
-            [void]$tips.Add(@{ S = $tot; T = "$($old.Count) vieux installateur(s) et archive(s) dans les Téléchargements"; D = "Fichiers d'installation déjà utilisés depuis plus d'un mois : $names. Ils iront dans la corbeille (récupérables)."; B = 'Mettre à la corbeille'; A = 'oldinst' })
+            [void]$tips.Add(@{ S = $tot; T = "$($old.Count) vieux installateur(s) et archive(s) dans les Téléchargements"; D = "Installateurs et archives de plus d'un mois : $names. Une archive (.zip, .rar, .7z) peut contenir des photos ou des documents : vérifie avant. Ils iront dans la corbeille (récupérables tant que tu ne la vides pas)."; B = 'Mettre à la corbeille'; A = 'oldinst' })
         }
     }
     foreach ($prof in @($script:SpaceSizes.Keys | Where-Object { $_ -match '^[A-Za-z]:\\Users\\[^\\]+\\(Downloads|Videos)$' })) {
@@ -4327,13 +4327,14 @@ function Start-FreeSpace($Issue) {
     $script:FreeStart = $null; try { $script:FreeStart = [double](New-Object IO.DriveInfo $env:SystemDrive).TotalFreeSpace } catch {}
     [void](Start-AeroxTask 'Get-FreeSpacePlan' 'Libérer de la place' 'freedialog')
 }
-# Gain des lignes cochées. La place des vieux installateurs n'est récupérée que si la corbeille est vidée aussi.
+# Gain des lignes cochées. Les vieux installateurs et archives vont à la corbeille APRÈS son vidage (toujours récupérables) :
+# leur place n'est pas comptée tant que la personne ne vide pas la corbeille elle-même.
 function Get-FreeGain($Items) {
     $sel = @($Items | Where-Object { $_ })
     $rec = @($sel | Where-Object { $_.Id -eq 'recycle' }).Count -gt 0
     $t = [double]0; $unk = $false
     foreach ($x in $sel) {
-        if ($x.Kind -eq 'oldinst' -and -not $rec) { continue }
+        if ($x.Kind -eq 'oldinst') { continue }
         if ($x.S -gt 0) { $t += [double]$x.S }
         if ($x.Id -eq 'junk') { $unk = $true }
     }
@@ -4407,11 +4408,14 @@ function Show-FreeSpaceDialog {
     if (@($sel | Where-Object { $_.Id -eq 'junk' }).Count) { $msg += "`n`nLe nettoyage de Windows peut prendre 10 à 30 minutes : laisse AEROX ouvert." }
     if (@($sel | Where-Object { $_.Id -in 'recycle', 'winold' }).Count) { $msg += "`n`n⚠ Irréversible : " + ((@($sel | Where-Object { $_.Id -in 'recycle', 'winold' } | ForEach-Object { $_.T })) -join ', ') + '.' }
     if (@($sel | Where-Object { $_.Id -eq 'win-drivers' }).Count) { $msg += "`n`nUn point de restauration est créé avant de supprimer les anciens pilotes." }
+    $arch = @($sel | Where-Object { $_.Id -eq 'oldarch' } | ForEach-Object { @($_.Arg) })
+    if ($arch.Count) { $msg += "`n`nArchives envoyées à la corbeille (récupérables) :`n" + ((@($arch | Select-Object -First 10 | ForEach-Object { '   ' + [IO.Path]::GetFileName($_.Path) })) -join "`n") + $(if ($arch.Count -gt 10) { "`n   … et $($arch.Count - 10) autre(s)" } else { '' }) }
     if (-not (Confirm-Box ($msg + "`n`nContinuer ?"))) { return }
-    # 1. Vieux installateurs → corbeille (avant le vidage de la corbeille, s'il est coché)
+    # 1. Nettoyage (dont le vidage de la corbeille s'il est coché) et place gardée par Windows en arrière-plan, 2. ENSUITE
+    # seulement les vieux installateurs et archives → corbeille (toujours récupérables, même si la corbeille a été vidée dans
+    # le même passage : Invoke-FreeRecycle), 3. désinstallations, une par une
     $script:FreeRecycled = [double]0
-    foreach ($o in @($sel | Where-Object { $_.Kind -eq 'oldinst' })) { $script:FreeRecycled += Send-FilesToRecycle @($o.Arg) }
-    # 2. Nettoyage et place gardée par Windows en arrière-plan, 3. désinstallations ensuite, une par une
+    $script:FreeToRecycle = @($sel | Where-Object { $_.Kind -eq 'oldinst' })
     $script:FreeQueue = New-Object System.Collections.ArrayList; foreach ($a in $apps) { [void]$script:FreeQueue.Add($a) }
     $script:FreeEmptied = (@($sel | Where-Object { $_.Id -eq 'recycle' }).Count -gt 0)
     $clean = @($sel | Where-Object { $_.Kind -eq 'clean' } | ForEach-Object { @($_.Arg) } | Where-Object { $_ } | Select-Object -Unique)
@@ -4421,7 +4425,11 @@ function Show-FreeSpaceDialog {
         $act = $pre + "Invoke-FreeSpacePlan" + $(if ($clean.Count) { " -Clean " + (ConvertTo-PsList $clean) } else { '' }) + $(if ($win.Count) { " -Win " + (ConvertTo-PsList $win) } else { '' })
         if ($script:FreeIssue) { $script:FreeIssue.Status = 'fixing'; $script:FixingIssue = $script:FreeIssue }
         if (-not (Start-AeroxTask $act 'Libérer de la place' 'freedone')) { if ($script:FreeIssue) { $script:FreeIssue.Status = 'open'; $script:FixingIssue = $null } }
-    } else { Start-FreeUninstalls }
+    } else { Invoke-FreeRecycle; Start-FreeUninstalls }
+}
+function Invoke-FreeRecycle {
+    foreach ($o in @($script:FreeToRecycle)) { if ($o) { $script:FreeRecycled += Send-FilesToRecycle @($o.Arg) } }
+    $script:FreeToRecycle = @()
 }
 # Met des fichiers à la corbeille sans nouvelle question (choix déjà confirmé dans l'assistant) ; renvoie la taille déplacée
 function Send-FilesToRecycle($Files) {
@@ -4506,7 +4514,7 @@ function Show-FreeSummary {
     if ($null -eq $now) { return }
     $freed = if ($null -ne $script:FreeStart) { [math]::Max([double]0, $now - [double]$script:FreeStart) } else { 0 }
     $msg = "✅ {0} libérés.`n`nIl reste maintenant {1} de libre sur {2}." -f (Format-Size $freed), (Format-Size $now), $env:SystemDrive
-    if ($script:FreeRecycled -gt 0 -and -not $script:FreeEmptied) { $msg += "`n`nLes vieux installateurs ({0}) sont dans la corbeille : vide-la pour récupérer cette place aussi." -f (Format-Size $script:FreeRecycled) }
+    if ($script:FreeRecycled -gt 0) { $msg += "`n`nLes vieux fichiers des Téléchargements ({0}) sont dans la corbeille : vérifie-les, puis vide-la pour récupérer cette place aussi." -f (Format-Size $script:FreeRecycled) }
     $msg += "`n`nUne désinstallation que tu as annulée ne compte pas : relance l'assistant quand tu veux."
     Write-UiLog ("✅ Libérer de la place : {0} libérés, {1} libres sur {2}." -f (Format-Size $freed), (Format-Size $now), $env:SystemDrive)
     if ($freed -gt 0) { Add-Change -Kind 'info' -Title ("Libérer de la place : {0} libérés" -f (Format-Size $freed)) -Detail ("Il reste {0} de libre sur {1}." -f (Format-Size $now), $env:SystemDrive) }
