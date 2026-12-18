@@ -1114,6 +1114,10 @@ function Invoke-Smoke {
         Assert-Is 'SSD 1 To, 50 Go libres (5 %)' (Get-SystemDiskLevel 50.12GB 931GB) 'crit'
         Assert-Is 'SSD 1 To, 70 Go libres (7,5 %)' (Get-SystemDiskLevel 70GB 931GB) 'warn'
         Assert-Is 'SSD 1 To, 120 Go libres (13 %)' (Get-SystemDiskLevel 120GB 931GB) ''
+        # Gros disque : le pourcentage seul ne fait pas une alerte critique (110 Go libres sur 2 To = 5,4 %)
+        Assert-Is 'SSD 2 To, 110 Go libres (5,4 %)' (Get-SystemDiskLevel 110GB 2048GB) ''
+        Assert-Is 'SSD 2 To, 80 Go libres (3,9 %)' (Get-SystemDiskLevel 80GB 2048GB) 'warn'
+        Assert-Is 'SSD 4 To, 200 Go libres (4,9 %)' (Get-SystemDiskLevel 200GB 4096GB) ''
         # Temps de réponse du disque calculé depuis les compteurs bruts de Windows
         $la = [pscustomobject]@{ AvgDisksecPerTransfer = 1000000; AvgDisksecPerTransfer_Base = 100; Frequency_PerfTime = 10000000 }
         $lb = [pscustomobject]@{ AvgDisksecPerTransfer = 1000000 + 10000000 * 0.12 * 500; AvgDisksecPerTransfer_Base = 600; Frequency_PerfTime = 10000000 }
@@ -1154,7 +1158,9 @@ function Invoke-Smoke {
         Assert-Is 'D4 Ryzen 7000 à 82 °C au repos' (Get-CpuTempVerdict 82 10 $ryzen) 'warn'
         Assert-Is 'D4 Intel à 94 °C en charge' (Get-CpuTempVerdict 94 90 $intel) ''
         Assert-Is 'D4 Intel à 95 °C en charge' (Get-CpuTempVerdict 95 90 $intel) 'warn'
-        Assert-Is 'D4 Intel à 100 °C' (Get-CpuTempVerdict 100 90 $intel) 'crit'
+        Assert-Is 'D4 Intel à 100 °C en charge (sa limite de conception)' (Get-CpuTempVerdict 100 90 $intel) 'warn'
+        Assert-Is 'D4 Intel à 105 °C en charge' (Get-CpuTempVerdict 105 90 $intel) 'crit'
+        Assert-Is 'D4 Intel à 100 °C au repos' (Get-CpuTempVerdict 100 10 $intel) 'crit'
         Assert-Is 'D4 Intel à 79 °C au repos' (Get-CpuTempVerdict 79 5 $intel) ''
         Assert-Is 'D4 Intel à 80 °C au repos' (Get-CpuTempVerdict 80 5 $intel) 'warn'
         Assert-Is 'D4 Ryzen 5000 à 95 °C en charge' (Get-CpuTempVerdict 95 90 $vieux) 'warn'
@@ -2227,7 +2233,7 @@ function Invoke-Smoke {
     Smoke 'Infos BIOS : vitesse prévue des barrettes, canaux, XMP / EXPO' {
         $cases = @{ 'CMK32GX5M2B6000C36' = 6000; 'F4-3600C16-8GVKC' = 3600; 'F5-6000J3038F16G' = 6000; 'KF560C36BBEK2-32' = 6000; 'KF432C16BB/8' = 3200; 'BL8G32C16U4B' = 3200; 'CP2K16G56C46U5' = 5600; 'TF3D416G3200HC16F' = 3200; 'M471A1K43DB1-CWE' = 0; 'HMA81GS6CJR8N-XN' = 0; '' = 0; 'AX5U6000C3016G-B' = 6000; 'PSD48G266681' = 0 }
         foreach ($k in $cases.Keys) { $r = Get-RamRatedSpeed $k; if ($r -ne $cases[$k]) { throw "vitesse de « $k » : $r au lieu de $($cases[$k])" } }
-        foreach ($c in @(@('DIMM_A2', 'BANK 1', 'A'), @('ChannelB-DIMM0', 'BANK 2', 'B'), @('DIMM 1', 'P0 CHANNEL A', 'A'), @('A1', '', 'A'), @('DIMM0', 'BANK 0', ''), @('XMM1', '', ''))) { $r = Get-MemChannel $c[0] $c[1]; if ($r -ne $c[2]) { throw "canal de $($c[0]) / $($c[1]) : [$r] au lieu de [$($c[2])]" } }
+        foreach ($c in @(@('DIMM_A2', 'BANK 1', 'A'), @('ChannelB-DIMM0', 'BANK 2', 'B'), @('DIMM 1', 'P0 CHANNEL A', 'A'), @('A1', '', 'A'), @('DIMM0', 'BANK 0', ''), @('XMM1', '', ''), @('Controller0-ChannelA-DIMM1', 'BANK 0', '0A'), @('Controller1-ChannelA-DIMM1', 'BANK 0', '1A'))) { $r = Get-MemChannel $c[0] $c[1]; if ($r -ne $c[2]) { throw "canal de $($c[0]) / $($c[1]) : [$r] au lieu de [$($c[2])]" } }
         foreach ($c in @(@('DDR5', 4800, 6000, 1100, $false, $false, 'off'), @('DDR5', 6000, 6000, 1350, $false, $false, 'on'), @('DDR4', 3200, 0, 1350, $false, $false, 'on'), @('DDR4', 2666, 0, 1200, $true, $false, 'standard'), @('DDR4', 2666, 0, 1200, $false, $false, 'unknown'), @('LPDDR5', 6400, 0, 0, $false, $true, 'soldered'), @('DDR5', 5600, 6000, 1250, $false, $false, 'below'), @('DDR4', 3200, 3200, 1200, $false, $false, 'ok'))) {
             $r = Get-XmpState $c[0] $c[1] $c[2] $c[3] $c[4] $c[5]; if ($r.State -ne $c[6]) { throw "XMP $($c[0..5] -join '/') : $($r.State) au lieu de $($c[6])" }
         }

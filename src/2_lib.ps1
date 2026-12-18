@@ -1886,7 +1886,8 @@ function Repair-BrowserItems([string[]]$Items) {
 # Diagnostic : notifications de pub, extensions qui détournent le navigateur, réglages imposés
 function Test-Browsers {
     $items = @(Get-BrowserReportList)
-    $n = @($items | Where-Object { $_.Type -eq 'notif' -and $_.Bad })
+    # Seuls les sites typiques des fausses alertes comptent ici ; un site simplement inconnu reste proposé dans « Voir et nettoyer »
+    $n = @($items | Where-Object { $_.Type -eq 'notif' -and $_.Kind -eq 'bad' })
     $p = @($items | Where-Object { $_.Type -eq 'pol' -and $_.Bad -and -not $_.Locked })
     $e = @($items | Where-Object { ($_.Type -eq 'ext' -or $_.Type -eq 'home') -and $_.Bad })
     if ($n.Count + $p.Count + $e.Count) {
@@ -2012,8 +2013,8 @@ function Get-WindowsSpaceItems {
             $used = [double]$ss.UsedSpace; $max = [double]$ss.MaxSpace
             if ($used - $target -ge 1GB -and $max -gt $target * 1.1) {
                 $prev = if ($max -ge 1e18) { 'UNBOUNDED' } else { "{0}MB" -f [math]::Floor($max / 1MB) }
-                [void]$items.Add(@{ Id = 'restore'; T = 'Points de restauration'; S = ($used - $target); Est = $true; Check = $true; Arg = $prev
-                                    D = ("Ils prennent {0}. On limite leur place à 5 % du disque ({1}) : les plus anciens sont supprimés, les plus récents sont gardés et Windows continue d'en créer. Annulable." -f (Format-Size $used), (Format-Size $target)) })
+                [void]$items.Add(@{ Id = 'restore'; T = 'Points de restauration'; S = ($used - $target); Est = $true; Check = $false; Arg = $prev
+                                    D = ("Ils prennent {0}. On limite leur place à 5 % du disque ({1}) : les plus anciens sont supprimés DÉFINITIVEMENT (impossible de les récupérer), les plus récents sont gardés et Windows continue d'en créer." -f (Format-Size $used), (Format-Size $target)) })
             }
         }
     } catch {}
@@ -2269,6 +2270,8 @@ function Test-JedecPart([string]$Part) {
 # Canal mémoire (A, B…) d'après le nom de l'emplacement donné par la carte mère
 function Get-MemChannel([string]$Locator, [string]$Bank) {
     $t = "$Locator $Bank"
+    # Intel 12e génération et après : « Controller0-ChannelA » et « Controller1-ChannelA » sont deux canaux différents
+    if ($t -match '(?i)controller\s*(\d)\s*-\s*channel\s*([A-H])') { return $matches[1] + $matches[2].ToUpperInvariant() }
     if ($t -match '(?i)channel\s*([A-H])\b') { return $matches[1].ToUpperInvariant() }
     if ($t -match '(?i)channel([A-H])') { return $matches[1].ToUpperInvariant() }
     if ("$Locator" -match '(?i)(?:^|[_\s-])DIMM[_\s-]?([A-H])\d') { return $matches[1].ToUpperInvariant() }
@@ -3180,8 +3183,9 @@ function Get-SystemDiskLevel([double]$Free, [double]$Size) {
     $ratio = $Free / $Size * 100
     # Un SSD presque plein perd sa mémoire rapide (cache d'écriture pris sur la place libre) : sous 6 %, même un gros disque
     # rame à chaque téléchargement ou mise à jour, quelle que soit la place en Go
-    if (($pct -lt 10 -and $Free -lt 20GB) -or $ratio -lt 6) { return 'crit' }
-    if (($pct -lt 15 -and $Free -lt 50GB) -or $ratio -lt 8) { return 'warn' }
+    # … mais le pourcentage seul ne suffit pas sur un gros disque : 110 Go libres sur 2 To laissent de quoi travailler
+    if (($pct -lt 10 -and $Free -lt 20GB) -or ($ratio -lt 6 -and $Free -lt 60GB)) { return 'crit' }
+    if (($pct -lt 15 -and $Free -lt 50GB) -or ($ratio -lt 8 -and $Free -lt 100GB)) { return 'warn' }
     return ''
 }
 # Autres disques (jeux, fichiers) : plein si moins de 5 % ET moins de 20 Go
@@ -3290,7 +3294,9 @@ function Get-Win11Support([int]$Build, [string]$Caption, [datetime]$Today = (Get
 function Test-SystemState {
     $os = Get-CimInstance Win32_OperatingSystem
     $build = [int]$os.BuildNumber
-    if ($build -lt 22000 -and "$($os.Caption)" -notmatch '(?i)server|serveur') {
+    # Windows 10 LTSC / LTSB : fin du support propre à chaque version (dates Microsoft) ; version inconnue : rien n'est affirmé
+    $ltscEnd = if ("$($os.Caption)" -notmatch '(?i)LTSC|LTSB') { [datetime]::MinValue } else { switch ($build) { 10240 { [datetime]'2025-10-14' } 14393 { [datetime]'2026-10-13' } 17763 { [datetime]'2029-01-09' } 19044 { if ("$($os.Caption)" -match '(?i)IoT') { [datetime]'2032-01-13' } else { [datetime]'2027-01-12' } } default { [datetime]::MaxValue } } }
+    if ($build -lt 22000 -and "$($os.Caption)" -notmatch '(?i)server|serveur' -and $ltscEnd -le (Get-Date)) {
         Add-Issue -Id 'win10' -Sev 'warn' -Title "Windows 10 n'a plus de mises à jour de sécurité" -Detail "$($os.Caption) (build $build)" `
             -Cause "Microsoft a arrêté le support de Windows 10 le 14 octobre 2025 (sauf abonnement aux mises à jour étendues ESU)." `
             -Effect "Les nouvelles failles de sécurité ne sont plus corrigées sur ce PC." -FixLabel "Ouvrir Windows Update" -FixAction 'Open-WindowsUpdate' -OpenOnly `
@@ -3413,7 +3419,8 @@ function Get-BsodAnalysis([datetime]$Since) {
             $infos = @($mods | ForEach-Object { Get-DriverFileInfo $_ $paths })
             $pick = @($infos | Where-Object { -not $_.Ms }) | Select-Object -First 1
             if (-not $pick) { $pick = @($infos | Where-Object { $_.Name -notmatch $script:BsodCore }) | Select-Object -First 1 }
-            if ($pick) { $pick.Kind = Get-BsodKind $pick; $o.Culprit = $pick }
+            # Trouvé seulement dans la pile d'appels (pas dans les paramètres du code d'arrêt) : une piste, pas une preuve
+            if ($pick) { $pick.Kind = Get-BsodKind $pick; $pick.Stack = (@($q[5] -split ',') -notcontains $pick.Name); $o.Culprit = $pick }
         }
         [void]$list.Add($o)
     }
@@ -3682,7 +3689,11 @@ function Get-BsodVerdict([datetime]$Since) {
                 default { $cause += "Il a été installé par $(if ($top.Company) { $top.Company } else { 'un logiciel' })."; $fixL = "Voir les logiciels"; $fixA = ''; $ui = 'uninstall'
                         $steps = @("Mets à jour ou désinstalle le logiciel de $(if ($top.Company) { $top.Company } else { 'ce pilote' }).", "Si les écrans bleus ont commencé juste après l'avoir installé, désinstalle-le.") }
             }
-        } elseif (@($an.Dumps | Where-Object { $_.Readable }).Count) {
+        }
+        if ($top -and $top.Stack) {
+            $cause = $cause.Replace("Les rapports de plantage de Windows désignent ", "Les rapports de plantage de Windows citent ") + " Il apparaît seulement dans la pile d'appels, pas dans le code d'erreur : c'est une piste, pas une certitude."
+            if ($ui -eq 'uninstall') { $steps = @("Mets à jour le logiciel de $(if ($top.Company) { $top.Company } else { 'ce pilote' }) avant de penser à le désinstaller.", "Si les écrans bleus continuent, lance « Réparer les fichiers Windows » et teste la mémoire (« Diagnostic de mémoire Windows » dans Démarrer).") }
+        } elseif (-not $top -and @($an.Dumps | Where-Object { $_.Readable }).Count) {
             $cause = "Les rapports de plantage ne montrent que Windows lui-même, aucun pilote en particulier : c'est le signe classique d'un souci de mémoire vive (RAM), d'un réglage trop poussé (XMP/EXPO, overclocking) ou de fichiers de Windows abîmés."
             $steps = @("Lance « Réparer les fichiers Windows » (bouton vert).", "Teste la mémoire : tape « Diagnostic de mémoire Windows » dans Démarrer et redémarre.", "Si XMP / EXPO est activé dans le BIOS, essaie sans pendant quelques jours.")
         }
@@ -3991,7 +4002,7 @@ function Test-Stability {
     } elseif ($md.Count -and $md[0].Id -eq 1201) { Add-Ok ("Test de mémoire de Windows sans erreur (le {0})" -f $md[0].TimeCreated.ToString('dd/MM/yyyy')) }
 
     # Logiciels qui se figent (« ne répond pas ») souvent
-    $hangs = @(Get-EventsSafe @{ LogName = 'Application'; Id = 1002; StartTime = (Get-StabilitySince 'hang' (Get-Date).AddDays(-7)) } |
+    $hangs = @(Get-EventsSafe @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; Level = 2; StartTime = (Get-StabilitySince 'hang' (Get-Date).AddDays(-7)) } |
                Where-Object { "$($_.Properties[0].Value)" -notmatch '(?i)^(aerox ?pc ?care|aeroxpccare)' })
     $hg = @($hangs | Group-Object { "$($_.Properties[0].Value)" } | Where-Object { $_.Count -ge 3 } | Sort-Object Count -Descending)
     if ($hg.Count) {
@@ -4005,7 +4016,7 @@ function Test-Stability {
     }
 
     # Les plantages d'AEROX PC Care lui-même ne sont pas un problème du PC (ils remontent par les rapports de bug)
-    $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = (Get-StabilitySince 'crash' (Get-Date).AddDays(-7)) } -ErrorAction SilentlyContinue |
+    $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; Level = 2; StartTime = (Get-StabilitySince 'crash' (Get-Date).AddDays(-7)) } -ErrorAction SilentlyContinue |
                  Where-Object { "$($_.Properties[0].Value)" -notmatch '(?i)^(aerox ?pc ?care|aeroxpccare)(_setup)?.*\.exe$' })
     $groups = @($crashes | Group-Object { "$($_.Properties[0].Value)" } | Where-Object { $_.Count -ge 3 } | Sort-Object Count -Descending)
     if ($groups.Count -gt 0) {
@@ -4063,14 +4074,20 @@ function Test-Updates {
     $since = (Get-Date).AddDays(-30)
     $fails = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = 20; StartTime = $since } -ErrorAction SilentlyContinue)
     $oks   = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = 19; StartTime = $since } -ErrorAction SilentlyContinue)
-    $okTitles = @{}
-    foreach ($o in $oks) { foreach ($v in $o.Properties.Value) { if ("$v" -match '\s') { $okTitles["$v"] = $o.TimeCreated } } }
+    # Une mise à jour remplacée par une plus récente de la même famille (définitions Defender, cumulatif du mois suivant)
+    # efface l'échec : on compare les titres sans numéros (version, KB, mois)
+    $wuFam = { param($t) (("$t".ToLowerInvariant() -replace '\(version[^)]*\)', '' -replace 'kb\d+', '' -replace '\d', '' -replace '[^a-zà-ÿ]+', ' ').Trim()) }
+    $okTitles = @{}; $okFam = @{}
+    foreach ($o in $oks) { foreach ($v in $o.Properties.Value) { if ("$v" -match '\s') { $okTitles["$v"] = $o.TimeCreated; $fk = & $wuFam $v; if (-not $okFam.ContainsKey($fk) -or $okFam[$fk] -lt $o.TimeCreated) { $okFam[$fk] = $o.TimeCreated } } } }
     $still = @()
     foreach ($f in $fails) {
         $code  = $f.Properties.Value | Where-Object { "$_" -match '^0x[0-9a-fA-F]{8}$' } | Select-Object -First 1
         if (-not $code -and $f.Message -match '0x[0-9a-fA-F]{8}') { $code = $matches[0] }
         $title = $f.Properties.Value | Where-Object { "$_" -match '\s' } | Select-Object -First 1
         if ($title -and $okTitles.ContainsKey("$title") -and $okTitles["$title"] -gt $f.TimeCreated) { continue }
+        if ($title -and $okFam.ContainsKey((& $wuFam $title)) -and $okFam[(& $wuFam $title)] -gt $f.TimeCreated) { continue }
+        # Définitions de l'antivirus et outil de suppression des logiciels malveillants : retentés seuls toutes les heures
+        if ("$title" -match '(?i)KB2267602|KB890830|Defender Antivirus|Malicious Software Removal|suppression de logiciels malveillants') { continue }
         $still += [pscustomobject]@{ Code = "$code".ToUpper() -replace '^0X', '0x'; Title = "$title" }
     }
     if ($still.Count -gt 0) {
@@ -4172,6 +4189,8 @@ function Test-ConnectionStability {
         $legacy = ($a.Desc -match '(?i)wireless-ac (3165|3168|7265)' -and "$($a.DriverVersion)" -match '^19\.51\.') -or
                   ($a.Desc -match '(?i)wireless(-ac|-n)? (3160|7260)' -and "$($a.DriverVersion)" -match '^18\.33\.')
         if ($legacy) { Add-Ok ("Pilote Wi-Fi : dernière version proposée par Intel pour cette carte ({0})" -f $a.DriverVersion) }
+        # Realtek, Qualcomm, MediaTek… ne publient souvent plus rien pour une carte : une date ancienne ne prouve rien
+        elseif ($age -ge 730 -and $a.Desc -notmatch '(?i)intel|killer') { Add-Ok "Pilote Wi-Fi : version du fabricant de la carte (sa date ne dit pas s'il en existe une plus récente)" }
         elseif ($age -ge 730) {
             $intel = ($a.Desc -match '(?i)intel|killer')
             $url = 'https://www.intel.fr/content/www/fr/fr/support/detect.html'
@@ -4458,7 +4477,10 @@ function Get-GpuDrivers {
                 $o.Status = if ([version]$o.Version -ge [version]$o.Latest.Version) { 'ok' } else { 'old' }
             }
         }
-        if ($o.Status -eq 'unknown' -and $null -ne $o.AgeDays) { $o.Status = if ($o.AgeDays -ge 365) { 'old' } else { 'ok' } }
+        # Intel : portable (pilote souvent fourni par le fabricant du portable) toléré 2 ans ; branche « legacy »
+        # 31.0.101.2xxx = dernière version possible des puces Intel de 6e à 10e génération
+        if ($o.Status -eq 'unknown' -and $null -ne $o.AgeDays) { $o.Status = if ($o.AgeDays -ge $(if ($vendor -eq 'Intel' -and $laptop) { 730 } else { 365 })) { 'old' } else { 'ok' } }
+        if ($vendor -eq 'Intel' -and $o.Raw -match '^31\.0\.101\.2\d{3}$') { $o.Status = 'ok' }
         if ($o.Basic) { $o.Status = 'none' }
         $o.Page = switch ($vendor) {
             'NVIDIA' { 'https://www.nvidia.com/fr-fr/drivers/' }
@@ -4703,14 +4725,21 @@ function Test-NetBlockers {
     } elseif ($null -ne $sk) { Add-Ok "Heure du PC juste" }
     # 4. Sites importants qui ne répondent pas au nom (DNS qui bloque, contrôle parental de la box…)
     $blocked = @()
+    # Ok = le DNS a répondu (adresses, ou « ce nom n'existe pas ») ; sinon (délai dépassé, pas de réseau) rien n'est conclu
+    $dnsAsk = { param($n, $t)
+        try { @{ Ok = $true; L = @(Resolve-DnsName -Name $n -Type $t -DnsOnly -QuickTimeout -ErrorAction Stop | ForEach-Object { if ($t -eq 'A') { $_.IP4Address } else { if ($_.IP6Address) { "$($_.IP6Address)" } } } | Where-Object { $_ }) } }
+        catch { @{ Ok = ("$($_.FullyQualifiedErrorId)" -match 'RCODE_NAME_ERROR'); L = @() } }
+    }
     foreach ($h in 'discord.com', 'dl.discordapp.net', 'download.microsoft.com', 'store.steampowered.com') {
         try {
-            $a = @(Resolve-DnsName -Name $h -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue | Where-Object { $_.IP4Address } | ForEach-Object { $_.IP4Address })
-            $a6 = @(Resolve-DnsName -Name $h -Type AAAA -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue | Where-Object { $_.IP6Address } | ForEach-Object { "$($_.IP6Address)" })
+            $ra = & $dnsAsk $h 'A'; $r6 = & $dnsAsk $h 'AAAA'
+            if (-not $ra.Ok -and -not $r6.Ok) { Start-Sleep -Milliseconds 300; $ra = & $dnsAsk $h 'A'; $r6 = & $dnsAsk $h 'AAAA' }
+            if (-not $ra.Ok -and -not $r6.Ok) { continue }
+            $a = @($ra.L); $a6 = @($r6.L)
             # Bloqué seulement si le site n'a d'adresse ni en IPv4 ni en IPv6, ou une adresse locale / vide (filtre)
             $bad = @($a | Where-Object { $_ -match '^(0\.0\.0\.0|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' }).Count + @($a6 | Where-Object { $_ -match '^(::1?|fe80:|fc|fd)' }).Count
             if ((-not $a.Count -and -not $a6.Count) -or $bad) { $blocked += $h }
-        } catch { $blocked += $h }
+        } catch {}
     }
     if ($blocked.Count -and $blocked.Count -lt 4) {
         Add-Issue -Id 'dnsblock' -Sev 'warn' -Title "Certains sites sont bloqués par le DNS" -Detail ($blocked -join ', ') `
@@ -5383,8 +5412,10 @@ function Test-DiskHealth {
             foreach ($l in $let) { $seen[$l] = $true }
             $name = "$($pd.FriendlyName)" + $(if ($let.Count) { " (" + ($let -join ', ') + ")" } else { '' })
             Log ("   • {0} : {1}, état {2}" -f $name, $pd.MediaType, $pd.HealthStatus)
-            if ($pd.HealthStatus -ne 'Healthy') {
-                Add-Issue -Id "health$($pd.DeviceId)" -Sev 'crit' -Title "Le disque « $name » signale un problème" -Detail ("État : {0}" -f $pd.HealthStatus) `
+            # Seuls « Warning » et « Unhealthy » viennent du disque lui-même ; « Unknown » (boîtier USB, RAID, espace de
+            # stockage) veut seulement dire que Windows ne peut pas lire son état : ce n'est pas une panne
+            if ("$($pd.HealthStatus)" -match '^(Unhealthy|Warning)$') {
+                Add-Issue -Id "health$($pd.DeviceId)" -Sev $(if ("$($pd.HealthStatus)" -eq 'Unhealthy') { 'crit' } else { 'warn' }) -Title "Le disque « $name » signale un problème" -Detail ("État : {0}" -f $pd.HealthStatus) `
                     -Cause "Le disque lui-même détecte des secteurs défectueux ou une usure importante." -Effect "Risque de perdre des fichiers, voire tout le disque." `
                     -FixLabel "Vérifier le disque" -FixAction 'Test-Disk' -Steps @("SAUVEGARDE tout de suite tes fichiers importants (clé USB, disque externe, cloud).", "Prévois de remplacer ce disque rapidement.")
                 continue
@@ -5470,9 +5501,11 @@ function Test-RyzenTarget95([string]$CpuName) { return ("$CpuName" -match '(?i)r
 # - presque au repos (moins de 30 % d'utilisation) : 80 °C et plus -> refroidissement à vérifier
 # - en charge : 95 °C et plus -> très chaud, sauf pour les Ryzen qui visent 95 °C
 function Get-CpuTempVerdict([double]$Temp, [double]$Load, [string]$CpuName) {
+    # Intel en charge : 100 °C est sa limite de conception (il se bride, c'est voulu) ; au-delà, ou au repos, c'est anormal
+    if ($Load -lt 30) { if ($Temp -ge 100) { return 'crit' } elseif ($Temp -ge 80) { return 'warn' } else { return '' } }
+    if (Test-RyzenTarget95 $CpuName) { if ($Temp -ge 100) { return 'crit' } else { return '' } }
+    if ($CpuName -match '(?i)intel') { if ($Temp -ge 105) { return 'crit' } elseif ($Temp -ge 95) { return 'warn' } else { return '' } }
     if ($Temp -ge 100) { return 'crit' }
-    if ($Load -lt 30) { if ($Temp -ge 80) { return 'warn' } else { return '' } }
-    if (Test-RyzenTarget95 $CpuName) { return '' }
     if ($Temp -ge 95) { return 'warn' }
     return ''
 }
@@ -5791,8 +5824,11 @@ function Get-AppLocation($e) {
 
 function Get-InstalledApps {
     $list = New-Object System.Collections.ArrayList; $seen = @{}
-    $active = @()
-    try { $active = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { $_.displayName }) } catch {}
+    # Antivirus inscrits au Centre de sécurité, avec leur état (bit 0x1000 de productState = protection en marche) ;
+    # si la lecture échoue, on ne conclut rien sur les antivirus (jamais « à désinstaller » sur une simple erreur de lecture)
+    $avAll = @(); $avOk = $false
+    try { $avAll = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { @{ N = "$($_.displayName)"; On = ((([int64]$_.productState) -band 0x1000) -ne 0) } }); $avOk = $true } catch {}
+    $active = @($avAll | Where-Object { $_.On } | ForEach-Object { $_.N })
     $avs = @()
     # Logiciels de la machine + ceux de la personne devant l'écran (pas ceux du compte ADMIN quand on a tapé son mot de passe)
     $su = Get-SessionUser
@@ -5815,10 +5851,13 @@ function Get-InstalledApps {
         }
     }
     # Antivirus : en double, ou en version d'essai pas utilisée
-    if ($avs.Count) {
+    if ($avs.Count -and $avOk) {
         foreach ($a in $avs) {
-            $isActive = @($active | Where-Object { $a.Name -like "*$($_.Split(' ')[0])*" }).Count -gt 0
-            if (-not $isActive) { $a.Tag = 'reco'; $a.Reason = "Antivirus qui ne protège pas ce PC en ce moment (essai expiré ou désactivé). Deux antivirus se gênent et ralentissent le PC : garde-en un seul." }
+            # Pas inscrit au Centre de sécurité (scanner à la demande comme Malwarebytes gratuit) : rien à conclure
+            $reg = @($avAll | Where-Object { $a.Name -like "*$($_.N.Split(' ')[0])*" })
+            if (-not $reg.Count) { continue }
+            $isActive = @($reg | Where-Object { $_.On }).Count -gt 0
+            if (-not $isActive -and $active.Count) { $a.Tag = 'reco'; $a.Reason = "Antivirus qui ne protège pas ce PC en ce moment (essai expiré ou désactivé). Deux antivirus se gênent et ralentissent le PC : garde-en un seul." }
             elseif (@($active | Where-Object { $_ -notmatch 'Defender' }).Count -gt 1) { $a.Tag = 'maybe'; $a.Reason = "Plusieurs antivirus sont actifs : garde-en un seul, sinon ils ralentissent le PC." }
         }
     }
@@ -5937,7 +5976,7 @@ function Get-AppCacheDirs {
     $epic = @(Get-ChildItem -LiteralPath "$l\EpicGamesLauncher\Saved" -Directory -Filter 'webcache*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     return @(
         @{ Name = 'Discord';    Proc = 'discord';           Dirs = @("$r\discord\Cache", "$r\discord\Code Cache", "$r\discord\GPUCache") },
-        @{ Name = 'Spotify';    Proc = 'spotify';           Dirs = @("$l\Spotify\Data", "$l\Spotify\Storage", "$l\Spotify\Browser\Cache") },
+        @{ Name = 'Spotify';    Proc = 'spotify';           Dirs = @("$l\Spotify\Data", "$l\Spotify\Browser\Cache") },   # jamais Storage : la musique téléchargée hors ligne
         @{ Name = 'Steam';      Proc = 'steam';             Dirs = @("$l\Steam\htmlcache") },
         @{ Name = 'Epic Games'; Proc = 'EpicGamesLauncher'; Dirs = $epic },
         @{ Name = 'Teams';      Proc = 'teams';             Dirs = @("$r\Microsoft\Teams\Cache", "$r\Microsoft\Teams\Code Cache", "$r\Microsoft\Teams\GPUCache", "$r\Microsoft\Teams\Service Worker\CacheStorage") }
@@ -6665,7 +6704,8 @@ function Update-Windows {
     try {
         $session = New-Object -ComObject Microsoft.Update.Session
         $session.ClientApplicationID = 'AEROX PC Care'
-        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        # BrowseOnly=0 : seulement les mises à jour normales, pas les « facultatives » (préversions, fonctionnalités en test)
+        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0")
     } catch {
         $code = (Get-ErrorCode $_)
         $wi = Get-WuErrorInfo $code
@@ -7043,6 +7083,7 @@ function Test-Disk {
     try {
         foreach ($pd in Get-PhysicalDisk -ErrorAction Stop) {
             if ($pd.HealthStatus -eq 'Healthy') { Log ("   ✔ {0} ({1}) : bonne santé" -f $pd.FriendlyName, $pd.MediaType) }
+            elseif ("$($pd.HealthStatus)" -notmatch '^(Unhealthy|Warning)$') { Log ("   • {0} ({1}) : état non lisible par Windows ({2})" -f $pd.FriendlyName, $pd.MediaType, $(if ("$($pd.HealthStatus)") { "$($pd.HealthStatus)" } else { 'inconnu' })) }
             else {
                 Add-TaskError -Title "Le disque « $($pd.FriendlyName) » signale un problème" -Code "$($pd.HealthStatus)" -Cause "Le disque détecte lui-même des secteurs défectueux ou une usure importante." `
                     -Effect "Risque de perdre des fichiers." -Steps @("SAUVEGARDE tout de suite tes fichiers importants.", "Prévois de remplacer ce disque.")
@@ -7055,7 +7096,7 @@ function Test-Disk {
         Log "   Analyse du système de fichiers de $env:SystemDrive (1 à 5 minutes)..."
         $res = "$(Repair-Volume -DriveLetter $env:SystemDrive[0] -Scan -ErrorAction Stop)"
         Log "   Résultat de l'analyse : $res"
-        $bad = ($res -notmatch '(?i)NoErrorsFound'); $code = "Repair-Volume $res"
+        $bad = ($res -notmatch '(?i)NoErrorsFound|ErrorsFixed'); $code = "Repair-Volume $res"
     } catch {
         Log ("   • Analyse par Repair-Volume impossible ({0}), essai avec chkdsk" -f $_.Exception.Message)
         $ec = Invoke-Native 'chkdsk.exe' @($env:SystemDrive, '/scan')
@@ -7069,7 +7110,7 @@ function Test-Disk {
             try {
                 Log "   Analyse du disque ${l}: ..."
                 $r2 = "$(Repair-Volume -DriveLetter $l -Scan -ErrorAction Stop)"
-                if ($r2 -match '(?i)NoErrorsFound') { Log "   ✔ ${l}: aucun problème" }
+                if ($r2 -match '(?i)NoErrorsFound|ErrorsFixed') { Log "   ✔ ${l}: aucun problème" }
                 else {
                     Add-TaskError -Title "Des erreurs ont été trouvées sur le disque ${l}:" -Code "Repair-Volume $r2" -Cause "Le système de fichiers a des incohérences, souvent après une coupure de courant ou un débranchement à chaud." `
                         -Effect "Des fichiers ou des jeux sur ce disque peuvent devenir illisibles." -FixLabel "Réparer le disque ${l}:" -FixAction "Repair-DataVolume '$l'" -Confirm "Le disque ${l}: sera indisponible pendant la réparation (quelques minutes). Ferme les jeux et launchers installés dessus.`n`nContinuer ?"
@@ -7585,7 +7626,7 @@ function Get-DiskSpeedVerdict([string]$Kind, [double]$Read, [double]$Write, [dou
     $lim = switch ($Kind) {
         'nvme' { @{ R = 500; W = 250; Q = 10; Name = 'SSD NVMe'; Typ = "1 500 à 7 000 Mo/s en lecture" } }
         'ssd'  { @{ R = 250; W = 150; Q = 10; Name = 'SSD SATA'; Typ = "450 à 550 Mo/s en lecture" } }
-        'hdd'  { @{ R = 50;  W = 40;  Q = 0;  Name = 'disque dur'; Typ = "80 à 200 Mo/s en lecture" } }
+        'hdd'  { @{ R = 30;  W = 25;  Q = 0;  Name = 'disque dur'; Typ = "80 à 200 Mo/s en lecture" } }
         default { $null }
     }
     if (-not $lim) { return @{ Level = 'info'; Name = ''; Typ = ''; Slow = @() } }
@@ -8053,7 +8094,8 @@ function Start-StabilityTest([int]$Minutes = 10, [int]$Seconds = 0) {
         try { Remove-Item -LiteralPath (Get-StressMarker) -Force -ErrorAction SilentlyContinue } catch {}
     }
     $r.Seconds = $sw.Elapsed.TotalSeconds
-    $r.Whea = @(Get-EventsSafe @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $start }).Count
+    # Erreurs matérielles graves seulement (niveau 1 ou 2) : les erreurs « corrigées » (avertissements) sont sans gravité
+    $r.Whea = @(Get-EventsSafe @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $start } | Where-Object { [int]$_.Level -ge 1 -and [int]$_.Level -le 2 }).Count
     $sync.StressResult = $r
     $v = Get-StabilityVerdict $r
     Log ("   Bilan : {0} calculs vérifiés, {1} passe(s) de mémoire{2}" -f $r.Iter, $r.MemPasses, $(if ($null -ne $r.MaxTemp) { ", température maximale $($r.MaxTemp) °C" } else { '' }))
@@ -10152,7 +10194,8 @@ function Test-SecQuickSigns {
     try {
         $since = (Get-Date).AddDays(-30)
         $ids = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $since } | ForEach-Object { "$($_.ThreatID)" } | Select-Object -Unique)
-        $bad = @(Get-MpThreat -ErrorAction Stop | Where-Object { $ids -contains "$($_.ThreatID)" -and ($_.IsActive -or $_.DidThreatExecute) })
+        # Vrai virus seulement (gravité « élevée » ou « grave ») : pas un programme indésirable, un outil de piratage de licence ou de prise en main à distance
+        $bad = @(Get-MpThreat -ErrorAction Stop | Where-Object { $ids -contains "$($_.ThreatID)" -and ($_.IsActive -or $_.DidThreatExecute) -and "$($_.ThreatName)" -notmatch '(?i)^(PUA|PUADlManager|PUABundler|PUAMiner|HackTool|RemoteAccess|Program|SettingsModifier|BrowserModifier|SoftwareBundler|Misleading|Tool|Adware|MonitoringTool)\b' -and [int]$_.SeverityID -ge 4 })
         if ($bad.Count) {
             $n++
             Add-Issue -Id 'secu-menace' -Sev 'crit' -Title "Un virus a eu le temps de se lancer sur le PC" -Detail (@($bad | ForEach-Object { "$($_.ThreatName)" }) -join ', ') `
