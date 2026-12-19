@@ -3298,7 +3298,7 @@ function Test-SystemState {
     $ltscEnd = if ("$($os.Caption)" -notmatch '(?i)LTSC|LTSB') { [datetime]::MinValue } else { switch ($build) { 10240 { [datetime]'2025-10-14' } 14393 { [datetime]'2026-10-13' } 17763 { [datetime]'2029-01-09' } 19044 { if ("$($os.Caption)" -match '(?i)IoT') { [datetime]'2032-01-13' } else { [datetime]'2027-01-12' } } default { [datetime]::MaxValue } } }
     if ($build -lt 22000 -and "$($os.Caption)" -notmatch '(?i)server|serveur' -and $ltscEnd -le (Get-Date)) {
         Add-Issue -Id 'win10' -Sev 'warn' -Title "Windows 10 n'a plus de mises à jour de sécurité" -Detail "$($os.Caption) (build $build)" `
-            -Cause "Microsoft a arrêté le support de Windows 10 le 14 octobre 2025 (sauf abonnement aux mises à jour étendues ESU)." `
+            -Cause $(if ("$($os.Caption)" -match '(?i)LTSC|LTSB') { "Microsoft a arrêté le support de cette version de Windows 10 le {0:dd/MM/yyyy}." -f $ltscEnd } else { "Microsoft a arrêté le support de Windows 10 le 14 octobre 2025 (sauf abonnement aux mises à jour étendues ESU)." }) `
             -Effect "Les nouvelles failles de sécurité ne sont plus corrigées sur ce PC." -FixLabel "Ouvrir Windows Update" -FixAction 'Open-WindowsUpdate' -OpenOnly `
             -Steps @("Dans Windows Update, regarde si ton PC peut passer à Windows 11 : la mise à niveau est gratuite.", "Si le PC n'est pas compatible, Windows Update propose de s'inscrire aux mises à jour étendues (ESU).")
     } else {
@@ -3599,7 +3599,7 @@ function Set-CrashDumpMode([int]$Mode) {
 function ConvertTo-BsodMemoryLine($D) {
     $c = $D.Culprit
     $f = @("$($D.File)", $D.Date.Ticks, $(if ($D.CrashTime) { $D.CrashTime.Ticks } else { 0 }), $D.UpMin, "$($D.Code)", "$($D.P1)",
-           $(if ($c) { "$($c.Name)" } else { '' }), $(if ($c) { "$($c.Company)" } else { '' }), $(if ($c) { "$($c.Desc)" } else { '' }), $(if ($c) { "$($c.Kind)" } else { '' }), $(if ($D.Readable) { 1 } else { 0 }), "$($D.Stack)")
+           $(if ($c) { "$($c.Name)" } else { '' }), $(if ($c) { "$($c.Company)" } else { '' }), $(if ($c) { "$($c.Desc)" } else { '' }), $(if ($c) { "$($c.Kind)$(if ($c.Stack) { '+pile' })" } else { '' }), $(if ($D.Readable) { 1 } else { 0 }), "$($D.Stack)")
     return (@($f | ForEach-Object { "$_" -replace '[|\r\n]', ' ' }) -join '|')
 }
 function ConvertFrom-BsodMemoryLine([string]$L) {
@@ -3607,7 +3607,7 @@ function ConvertFrom-BsodMemoryLine([string]$L) {
     try {
         $o = @{ File = $q[0]; Date = (New-Object datetime ([long]$q[1])); CrashTime = $null; UpMin = [double]::Parse($q[3], [Globalization.CultureInfo]::InvariantCulture); Code = $q[4]; P1 = $q[5]; Culprit = $null; Readable = ($q[10] -eq '1'); Stack = $q[11]; Memory = $true }
         if ([long]$q[2] -gt 0) { $o.CrashTime = New-Object datetime ([long]$q[2]) }
-        if ($q[6]) { $o.Culprit = @{ Name = $q[6]; Company = $q[7]; Desc = $q[8]; Kind = $q[9]; Ms = $false } }
+        if ($q[6]) { $o.Culprit = @{ Name = $q[6]; Company = $q[7]; Desc = $q[8]; Kind = ($q[9] -split '\+')[0]; Ms = $false; Stack = ($q[9] -like '*+pile') } }
         return $o
     } catch { return $null }
 }
@@ -4591,9 +4591,13 @@ function Test-Security {
         } elseif ($thirdAv.Count -gt 0) { Add-Ok ("Antivirus actif : {0}" -f ($thirdAv -join ', ')) }
     } catch {}
     try {
-        $thirdFw = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue)
+        # Pare-feu d'un autre éditeur : lecture impossible = rien n'est conclu ; Windows Server (pas de Centre de sécurité) = aucun
+        $thirdFw = @(); $fwRead = $true
+        try { $thirdFw = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction Stop) }
+        catch { $fwRead = ("$($_.Exception.NativeErrorCode)" -eq 'InvalidNamespace' -or "$($_.Exception.Message)" -match '0x8004100e|espace de noms non valide|Invalid namespace') }
         $off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled })
-        if ($off.Count -gt 0 -and $thirdFw.Count -eq 0) {
+        if ($off.Count -gt 0 -and -not $fwRead) { }
+        elseif ($off.Count -gt 0 -and $thirdFw.Count -eq 0) {
             Add-Issue -Id 'fw' -Sev 'crit' -Title "Le pare-feu Windows est désactivé" -Detail ("Profils coupés : {0}" -f (($off | ForEach-Object { $_.Name }) -join ', ')) `
                 -Cause "Le pare-feu a été désactivé, à la main ou par un logiciel." -Effect "Le PC est exposé aux attaques venant du réseau, surtout en Wi-Fi public." `
                 -FixLabel "Réactiver le pare-feu" -FixAction 'Enable-Firewall'
@@ -4734,7 +4738,7 @@ function Test-NetBlockers {
         try {
             $ra = & $dnsAsk $h 'A'; $r6 = & $dnsAsk $h 'AAAA'
             if (-not $ra.Ok -and -not $r6.Ok) { Start-Sleep -Milliseconds 300; $ra = & $dnsAsk $h 'A'; $r6 = & $dnsAsk $h 'AAAA' }
-            if (-not $ra.Ok -and -not $r6.Ok) { continue }
+            if (-not $ra.Ok) { continue }   # sans réponse pour l'adresse IPv4, rien n'est conclu (un site peut ne pas avoir d'IPv6)
             $a = @($ra.L); $a6 = @($r6.L)
             # Bloqué seulement si le site n'a d'adresse ni en IPv4 ni en IPv6, ou une adresse locale / vide (filtre)
             $bad = @($a | Where-Object { $_ -match '^(0\.0\.0\.0|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' }).Count + @($a6 | Where-Object { $_ -match '^(::1?|fe80:|fc|fd)' }).Count
@@ -10195,7 +10199,7 @@ function Test-SecQuickSigns {
         $since = (Get-Date).AddDays(-30)
         $ids = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $since } | ForEach-Object { "$($_.ThreatID)" } | Select-Object -Unique)
         # Vrai virus seulement (gravité « élevée » ou « grave ») : pas un programme indésirable, un outil de piratage de licence ou de prise en main à distance
-        $bad = @(Get-MpThreat -ErrorAction Stop | Where-Object { $ids -contains "$($_.ThreatID)" -and ($_.IsActive -or $_.DidThreatExecute) -and "$($_.ThreatName)" -notmatch '(?i)^(PUA|PUADlManager|PUABundler|PUAMiner|HackTool|RemoteAccess|Program|SettingsModifier|BrowserModifier|SoftwareBundler|Misleading|Tool|Adware|MonitoringTool)\b' -and [int]$_.SeverityID -ge 4 })
+        $bad = @(Get-MpThreat -ErrorAction Stop | Where-Object { $ids -contains "$($_.ThreatID)" -and ($_.IsActive -or $_.DidThreatExecute) -and ("$($_.ThreatName)" -match '(?i)mimikatz|lazagne|passview|credential|rubeus|pwdump|wce\b|keylog' -or "$($_.ThreatName)" -notmatch '(?i)^(PUA|PUADlManager|PUABundler|PUAMiner|HackTool|RemoteAccess|Program|SettingsModifier|BrowserModifier|SoftwareBundler|Misleading|Tool|Adware|MonitoringTool)\b') -and [int]$_.SeverityID -ge 4 })
         if ($bad.Count) {
             $n++
             Add-Issue -Id 'secu-menace' -Sev 'crit' -Title "Un virus a eu le temps de se lancer sur le PC" -Detail (@($bad | ForEach-Object { "$($_.ThreatName)" }) -join ', ') `
